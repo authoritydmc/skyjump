@@ -25,83 +25,603 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 
 // src/cli.ts
 var import_commander = require("commander");
+var import_fs2 = __toESM(require("fs"));
+var import_path2 = __toESM(require("path"));
 var p = __toESM(require("@clack/prompts"));
-var import_picocolors = __toESM(require("picocolors"));
+
+// src/utils/colors.ts
+var isColorSupported = !!process.stdout.isTTY && !process.env.NO_COLOR && process.env.TERM !== "dumb";
+function wrap(open, close) {
+  return (s) => isColorSupported ? `\x1B[${open}m${s}\x1B[${close}m` : String(s);
+}
+var colors = {
+  reset: wrap(0, 0),
+  bold: wrap(1, 22),
+  dim: wrap(2, 22),
+  italic: wrap(3, 23),
+  underline: wrap(4, 24),
+  blink: wrap(5, 25),
+  inverse: wrap(7, 27),
+  hidden: wrap(8, 28),
+  strikethrough: wrap(9, 29),
+  black: wrap(30, 39),
+  red: wrap(31, 39),
+  green: wrap(32, 39),
+  yellow: wrap(33, 39),
+  blue: wrap(34, 39),
+  magenta: wrap(35, 39),
+  cyan: wrap(36, 39),
+  white: wrap(37, 39),
+  gray: wrap(90, 39),
+  brightBlack: wrap(90, 39),
+  brightRed: wrap(91, 39),
+  brightGreen: wrap(92, 39),
+  brightYellow: wrap(93, 39),
+  brightBlue: wrap(94, 39),
+  brightMagenta: wrap(95, 39),
+  brightCyan: wrap(96, 39),
+  brightWhite: wrap(97, 39),
+  bgBlack: wrap(40, 49),
+  bgRed: wrap(41, 49),
+  bgGreen: wrap(42, 49),
+  bgYellow: wrap(43, 49),
+  bgBlue: wrap(44, 49),
+  bgMagenta: wrap(45, 49),
+  bgCyan: wrap(46, 49),
+  bgWhite: wrap(47, 49),
+  bgBrightBlack: wrap(100, 49),
+  bgBrightRed: wrap(101, 49),
+  bgBrightGreen: wrap(102, 49),
+  bgBrightYellow: wrap(103, 49),
+  bgBrightBlue: wrap(104, 49),
+  bgBrightMagenta: wrap(105, 49),
+  bgBrightCyan: wrap(106, 49),
+  bgBrightWhite: wrap(107, 49)
+};
+var colors_default = Object.assign(colors, { isColorSupported });
+
+// src/utils/aws.ts
+var import_node_crypto = __toESM(require("crypto"));
+var import_node_fs = __toESM(require("fs"));
+var import_node_os = __toESM(require("os"));
+var import_node_path = __toESM(require("path"));
+
+// src/utils/xml.ts
+function decodeEntities(s) {
+  return s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => String.fromCodePoint(parseInt(hex, 16))).replace(/&#(\d+);/g, (_m, dec) => String.fromCodePoint(parseInt(dec, 10))).replace(/&amp;/g, "&");
+}
+function localName(rawTag) {
+  const idx = rawTag.indexOf(":");
+  return idx >= 0 ? rawTag.slice(idx + 1) : rawTag;
+}
+function parseXml(xml) {
+  const root = { tag: "#document", text: "", children: [] };
+  const stack = [root];
+  let i = 0;
+  const n = xml.length;
+  while (i < n) {
+    const lt = xml.indexOf("<", i);
+    if (lt === -1) {
+      stack[stack.length - 1].text += decodeEntities(xml.slice(i));
+      break;
+    }
+    if (lt > i) {
+      stack[stack.length - 1].text += decodeEntities(xml.slice(i, lt));
+    }
+    if (xml.startsWith("<![CDATA[", lt)) {
+      const end = xml.indexOf("]]>", lt + 9);
+      const contentEnd = end === -1 ? n : end;
+      stack[stack.length - 1].text += xml.slice(lt + 9, contentEnd);
+      i = end === -1 ? n : end + 3;
+      continue;
+    }
+    let gt = lt + 1;
+    let quote = "";
+    while (gt < n) {
+      const ch = xml[gt];
+      if (quote) {
+        if (ch === quote) quote = "";
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === ">") {
+        break;
+      }
+      gt++;
+    }
+    const inside = xml.slice(lt + 1, gt);
+    i = gt + 1;
+    if (inside.startsWith("?") || inside.startsWith("!")) {
+      if (inside.startsWith("![CDATA[")) {
+        const content = inside.slice("![CDATA[".length, inside.endsWith("]]") ? -2 : void 0);
+        stack[stack.length - 1].text += content;
+      }
+      continue;
+    }
+    if (inside.startsWith("/")) {
+      if (stack.length > 1) stack.pop();
+      continue;
+    }
+    const selfClosing = inside.endsWith("/");
+    const nameMatch = inside.trim().match(/^([A-Za-z_][\w:.-]*)/);
+    if (!nameMatch) continue;
+    const node = { tag: localName(nameMatch[1]), text: "", children: [] };
+    stack[stack.length - 1].children.push(node);
+    if (!selfClosing) stack.push(node);
+  }
+  return root;
+}
+function child(node, name) {
+  return node?.children.find((c) => c.tag === name);
+}
+function children(node, name) {
+  return node?.children.filter((c) => c.tag === name) || [];
+}
+function childText(node, name) {
+  const c = child(node, name);
+  if (!c) return void 0;
+  const t = c.text.trim();
+  return t === "" ? void 0 : t;
+}
+function findPath(node, ...names) {
+  let cur = node;
+  for (const name of names) {
+    cur = child(cur, name);
+    if (!cur) return void 0;
+  }
+  return cur;
+}
+
+// src/utils/aws.ts
+function sha256Hex(data) {
+  return import_node_crypto.default.createHash("sha256").update(data).digest("hex");
+}
+function hmac(key, data) {
+  return import_node_crypto.default.createHmac("sha256", key).update(data, "utf8").digest();
+}
+function awsEscape(value) {
+  return encodeURIComponent(value).replace(/[!*'()]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+function signRequest(params) {
+  const { method, url, region, service, credentials } = params;
+  const now = params.now || /* @__PURE__ */ new Date();
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+  const dateStamp = amzDate.slice(0, 8);
+  const body = params.body || "";
+  const payloadHash = sha256Hex(body);
+  const headers = {};
+  for (const [k, v] of Object.entries(params.headers || {})) headers[k.toLowerCase()] = v;
+  headers["host"] = url.host;
+  headers["x-amz-date"] = amzDate;
+  if (payloadHash) headers["x-amz-content-sha256"] = payloadHash;
+  if (params.includeContentSha256 === false) delete headers["x-amz-content-sha256"];
+  if (credentials.sessionToken) headers["x-amz-security-token"] = credentials.sessionToken;
+  const signedHeaderNames = Object.keys(headers).sort();
+  const canonicalHeaders = signedHeaderNames.map((k) => `${k}:${headers[k].trim().replace(/\s+/g, " ")}
+`).join("");
+  const queryEntries = [...url.searchParams.entries()].sort((a, b) => a[0] === b[0] ? a[1] < b[1] ? -1 : 1 : a[0] < b[0] ? -1 : 1);
+  const canonicalQuery = queryEntries.map(([k, v]) => `${awsEscape(k)}=${awsEscape(v)}`).join("&");
+  const canonicalRequest = [
+    method.toUpperCase(),
+    url.pathname || "/",
+    canonicalQuery,
+    canonicalHeaders,
+    signedHeaderNames.join(";"),
+    payloadHash
+  ].join("\n");
+  const scope = `${dateStamp}/${region}/${service}/aws4_request`;
+  const stringToSign = ["AWS4-HMAC-SHA256", amzDate, scope, sha256Hex(canonicalRequest)].join("\n");
+  const kDate = hmac(`AWS4${credentials.secretAccessKey}`, dateStamp);
+  const kRegion = hmac(kDate, region);
+  const kService = hmac(kRegion, service);
+  const kSigning = hmac(kService, "aws4_request");
+  const signature = hmac(kSigning, stringToSign).toString("hex");
+  return {
+    ...headers,
+    authorization: `AWS4-HMAC-SHA256 Credential=${credentials.accessKeyId}/${scope}, SignedHeaders=${signedHeaderNames.join(";")}, Signature=${signature}`
+  };
+}
+function parseIni(content) {
+  const sections = /* @__PURE__ */ new Map();
+  let current = null;
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+    const secMatch = line.match(/^\[(.+)\]$/);
+    if (secMatch) {
+      const name = secMatch[1].trim();
+      current = sections.get(name) || {};
+      sections.set(name, current);
+      continue;
+    }
+    const eq = line.indexOf("=");
+    if (eq > 0 && current) {
+      const key = line.slice(0, eq).trim().toLowerCase();
+      current[key] = line.slice(eq + 1).trim();
+    }
+  }
+  return sections;
+}
+function readIni(file) {
+  try {
+    return parseIni(import_node_fs.default.readFileSync(file, "utf8"));
+  } catch {
+    return /* @__PURE__ */ new Map();
+  }
+}
+function credentialsFilePath() {
+  return process.env.AWS_SHARED_CREDENTIALS_FILE || import_node_path.default.join(import_node_os.default.homedir(), ".aws", "credentials");
+}
+function configFilePath() {
+  return process.env.AWS_CONFIG_FILE || import_node_path.default.join(import_node_os.default.homedir(), ".aws", "config");
+}
+function mergedProfile(profile) {
+  const creds = readIni(credentialsFilePath());
+  const config = readIni(configFilePath());
+  const fromConfig = config.get(profile === "default" ? "default" : `profile ${profile}`) || {};
+  const fromCreds = creds.get(profile) || {};
+  return { ...fromConfig, ...fromCreds };
+}
+function resolveRegion(provided, profile) {
+  if (provided) return provided;
+  if (process.env.AWS_REGION) return process.env.AWS_REGION;
+  if (process.env.AWS_DEFAULT_REGION) return process.env.AWS_DEFAULT_REGION;
+  if (profile) {
+    const region = mergedProfile(profile)["region"];
+    if (region) return region;
+  }
+  return "us-east-1";
+}
+function envCredentials() {
+  const accessKeyId = process.env.AWS_ACCESS_KEY_ID;
+  const secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY;
+  if (accessKeyId && secretAccessKey) {
+    return { accessKeyId, secretAccessKey, sessionToken: process.env.AWS_SESSION_TOKEN || void 0 };
+  }
+  return null;
+}
+async function containerCredentials() {
+  const fullUri = process.env.AWS_CONTAINER_CREDENTIALS_FULL_URI;
+  const relUri = process.env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI;
+  if (!fullUri && !relUri) return null;
+  const uri = fullUri || `http://169.254.170.2${relUri}`;
+  try {
+    const headers = {};
+    if (process.env.AWS_CONTAINER_AUTHORIZATION_TOKEN) headers["authorization"] = process.env.AWS_CONTAINER_AUTHORIZATION_TOKEN;
+    const res = await fetch(uri, { headers, signal: AbortSignal.timeout(2e3) });
+    if (!res.ok) return null;
+    const j = await res.json();
+    if (j.AccessKeyId && j.SecretAccessKey) {
+      return { accessKeyId: j.AccessKeyId, secretAccessKey: j.SecretAccessKey, sessionToken: j.Token, expiration: j.Expiration ? new Date(j.Expiration) : void 0 };
+    }
+  } catch {
+  }
+  return null;
+}
+async function imdsCredentials() {
+  const base = process.env.AWS_EC2_METADATA_SERVICE_ENDPOINT || "http://169.254.169.254";
+  try {
+    const tokenRes = await fetch(`${base}/latest/api/token`, {
+      method: "PUT",
+      headers: { "x-aws-ec2-metadata-token-ttl-seconds": "21600" },
+      signal: AbortSignal.timeout(1e3)
+    });
+    if (!tokenRes.ok) return null;
+    const token = await tokenRes.text();
+    const headers = { "x-aws-ec2-metadata-token": token };
+    const roleRes = await fetch(`${base}/latest/meta-data/iam/security-credentials/`, { headers, signal: AbortSignal.timeout(1e3) });
+    if (!roleRes.ok) return null;
+    const role = (await roleRes.text()).trim();
+    if (!role) return null;
+    const credRes = await fetch(`${base}/latest/meta-data/iam/security-credentials/${role}`, { headers, signal: AbortSignal.timeout(1e3) });
+    if (!credRes.ok) return null;
+    const j = await credRes.json();
+    if (j.AccessKeyId && j.SecretAccessKey) {
+      return { accessKeyId: j.AccessKeyId, secretAccessKey: j.SecretAccessKey, sessionToken: j.Token, expiration: j.Expiration ? new Date(j.Expiration) : void 0 };
+    }
+  } catch {
+  }
+  return null;
+}
+function findSsoCachedToken(startUrl) {
+  const dir = import_node_path.default.join(import_node_os.default.homedir(), ".aws", "sso", "cache");
+  let files = [];
+  try {
+    files = import_node_fs.default.readdirSync(dir).filter((f) => f.endsWith(".json"));
+  } catch {
+    return null;
+  }
+  const entries = [];
+  for (const f of files) {
+    try {
+      const parsed = JSON.parse(import_node_fs.default.readFileSync(import_node_path.default.join(dir, f), "utf8"));
+      if (parsed && typeof parsed.accessToken === "string" && parsed.expiresAt && new Date(parsed.expiresAt).getTime() > Date.now()) {
+        entries.push(parsed);
+      }
+    } catch {
+    }
+  }
+  const exact = entries.find((e) => e.startUrl === startUrl);
+  if (exact?.accessToken) return exact.accessToken;
+  const noStartUrl = entries.filter((e) => !e.startUrl);
+  if (noStartUrl.length > 0) {
+    noStartUrl.sort((a, b) => String(b.expiresAt).localeCompare(String(a.expiresAt)));
+    return noStartUrl[0].accessToken || null;
+  }
+  return null;
+}
+async function ssoRoleCredentials(ssoRegion, accessToken, accountId, roleName) {
+  const url = new URL(`https://portal.sso.${ssoRegion}.amazonaws.com/federation/credentials`);
+  url.searchParams.set("access_token", accessToken);
+  url.searchParams.set("account_id", accountId);
+  url.searchParams.set("role_name", roleName);
+  const res = await fetch(url.toString());
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+  }
+  if (!res.ok || !json?.roleCredentials?.accessKeyId) {
+    throw new Error(`AWS SSO GetRoleCredentials failed (${res.status}): ${json?.error?.message || json?.message || text.slice(0, 200)}`);
+  }
+  const rc = json.roleCredentials;
+  return {
+    accessKeyId: rc.accessKeyId,
+    secretAccessKey: rc.secretAccessKey,
+    sessionToken: rc.sessionToken,
+    expiration: rc.expiration ? new Date(rc.expiration) : void 0
+  };
+}
+async function stsAssumeRole(region, base, roleArn, sessionName, durationSeconds = 3600) {
+  const endpoint = process.env.AWS_ENDPOINT_URL_STS || `https://sts.${region}.amazonaws.com/`;
+  const body = new URLSearchParams({
+    Action: "AssumeRole",
+    Version: "2011-06-15",
+    RoleArn: roleArn,
+    RoleSessionName: sessionName,
+    DurationSeconds: String(durationSeconds)
+  }).toString();
+  const url = new URL(endpoint);
+  const headers = signRequest({
+    method: "POST",
+    url,
+    region,
+    service: "sts",
+    credentials: base,
+    headers: { "content-type": "application/x-www-form-urlencoded; charset=utf-8" },
+    body
+  });
+  const res = await fetch(url.toString(), { method: "POST", headers, body });
+  const text = await res.text();
+  const doc = parseXml(text);
+  const creds = findPath(doc, "AssumeRoleResponse", "AssumeRoleResult", "Credentials");
+  const accessKeyId = childText(creds, "AccessKeyId");
+  const secretAccessKey = childText(creds, "SecretAccessKey");
+  if (!res.ok || !accessKeyId || !secretAccessKey) {
+    const code = childText(findPath(doc, "ErrorResponse", "Error"), "Code");
+    const message = childText(findPath(doc, "ErrorResponse", "Error"), "Message");
+    throw new Error(`STS AssumeRole failed${code ? ` (${code})` : ""}: ${message || text.slice(0, 200)}`);
+  }
+  const expiration = childText(creds, "Expiration");
+  return {
+    accessKeyId,
+    secretAccessKey,
+    sessionToken: childText(creds, "SessionToken"),
+    expiration: expiration ? new Date(expiration) : void 0
+  };
+}
+async function resolveFromProfile(profile, regionHint, depth, allowEnv) {
+  if (depth > 5) throw new Error(`AWS credential profile chain too deep at profile '${profile}'`);
+  if (allowEnv) {
+    const env = envCredentials();
+    if (env) return env;
+  }
+  const merged = mergedProfile(profile);
+  if (merged["aws_access_key_id"] && merged["aws_secret_access_key"]) {
+    return {
+      accessKeyId: merged["aws_access_key_id"],
+      secretAccessKey: merged["aws_secret_access_key"],
+      sessionToken: merged["aws_session_token"] || void 0
+    };
+  }
+  if (merged["role_arn"]) {
+    let base = null;
+    const region = merged["region"] || regionHint;
+    if (merged["source_profile"]) {
+      base = await resolveFromProfile(merged["source_profile"], region, depth + 1, false);
+    } else if (merged["credential_source"] === "Environment") {
+      base = envCredentials();
+    } else if (merged["credential_source"] === "Ec2InstanceMetadata") {
+      base = await imdsCredentials();
+    }
+    if (!base) {
+      throw new Error(`AWS profile '${profile}' requires role assumption but no base credentials could be resolved (source_profile/credential_source unsupported or missing)`);
+    }
+    const sessionName = `aws-session-${Math.floor(Date.now() / 1e3)}`;
+    return stsAssumeRole(region, base, merged["role_arn"], sessionName);
+  }
+  let startUrl = merged["sso_start_url"];
+  let ssoRegion = merged["sso_region"];
+  if (!startUrl && merged["sso_session"]) {
+    const config = readIni(configFilePath());
+    const session = config.get(`sso-session ${merged["sso_session"]}`) || {};
+    startUrl = session["sso_start_url"];
+    ssoRegion = ssoRegion || session["sso_region"];
+  }
+  if (startUrl && merged["sso_account_id"] && merged["sso_role_name"]) {
+    const token = findSsoCachedToken(startUrl);
+    if (!token) {
+      throw new Error(`No valid cached SSO token for ${startUrl}. Run 'aws sso login' (or aws-vault / aws-entra-login) first.`);
+    }
+    return ssoRoleCredentials(ssoRegion || regionHint, token, merged["sso_account_id"], merged["sso_role_name"]);
+  }
+  return null;
+}
+async function resolveCredentials(options = {}) {
+  const profile = options.profile || process.env.AWS_PROFILE || process.env.AWS_DEFAULT_PROFILE || "default";
+  const regionHint = options.region || process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION || "us-east-1";
+  const fromProfile = await resolveFromProfile(profile, regionHint, 0, true);
+  if (fromProfile) return fromProfile;
+  const fromContainer = await containerCredentials();
+  if (fromContainer) return fromContainer;
+  const fromImds = await imdsCredentials();
+  if (fromImds) return fromImds;
+  throw new Error(
+    `No AWS credentials found for profile '${profile}'. Set AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY, configure ~/.aws/credentials, run 'aws sso login', or provide container/instance metadata credentials.`
+  );
+}
+async function resolveCredentialsOrDummyForCustomEndpoint(options) {
+  if (options.credentials) return options.credentials;
+  try {
+    return await resolveCredentials(options);
+  } catch (err) {
+    if (options.endpoint || process.env.AWS_ENDPOINT_URL) {
+      return { accessKeyId: "test", secretAccessKey: "test" };
+    }
+    throw err;
+  }
+}
+async function awsQueryRequest(params) {
+  const profile = params.profile || process.env.AWS_PROFILE || process.env.AWS_DEFAULT_PROFILE || "default";
+  const region = resolveRegion(params.region, profile);
+  const credentials = await resolveCredentialsOrDummyForCustomEndpoint({ ...params, region, profile });
+  const endpointBase = params.endpoint || process.env.AWS_ENDPOINT_URL || `https://${params.service}.${region}.amazonaws.com/`;
+  const url = new URL(endpointBase);
+  const form = new URLSearchParams({
+    Action: params.action,
+    Version: params.version,
+    ...params.queryParams || {}
+  });
+  const body = form.toString();
+  const headers = signRequest({
+    method: "POST",
+    url,
+    region,
+    service: params.service,
+    credentials,
+    headers: { "content-type": "application/x-www-form-urlencoded; charset=utf-8" },
+    body
+  });
+  const res = await fetch(url.toString(), { method: "POST", headers, body });
+  const text = await res.text();
+  const doc = parseXml(text);
+  if (!res.ok) {
+    const errNode = findPath(doc, "ErrorResponse", "Error");
+    const code = childText(errNode, "Code");
+    const message = childText(errNode, "Message");
+    const err = new Error(message || text.slice(0, 300));
+    err.name = code || "AwsError";
+    err.statusCode = res.status;
+    throw err;
+  }
+  return doc;
+}
 
 // src/services/aws-discovery.ts
-var import_client_ec2 = require("@aws-sdk/client-ec2");
-var import_client_rds = require("@aws-sdk/client-rds");
-var import_client_elasticache = require("@aws-sdk/client-elasticache");
+function resultNode(doc) {
+  const root = doc.children[0];
+  return root?.children.find((c) => c.tag.endsWith("Result")) || root || doc;
+}
 async function listEC2Instances(options = {}) {
-  const client = new import_client_ec2.EC2Client({ region: options.region });
-  const command = new import_client_ec2.DescribeInstancesCommand({});
-  const response = await client.send(command);
+  const doc = await awsQueryRequest({
+    service: "ec2",
+    region: options.region,
+    profile: options.profile,
+    action: "DescribeInstances",
+    version: "2016-11-15"
+  });
+  const result = resultNode(doc);
   const instances = [];
-  for (const reservation of response.Reservations || []) {
-    for (const inst of reservation.Instances || []) {
-      const tags = {};
-      let name = inst.InstanceId || "Unnamed";
-      for (const t of inst.Tags || []) {
-        if (t.Key && t.Value) {
-          tags[t.Key] = t.Value;
-          if (t.Key.toLowerCase() === "name") {
-            name = t.Value;
+  for (const reservation of children(result, "reservationSet")) {
+    for (const reservationItem of children(reservation, "item")) {
+      for (const inst of children(reservationItem, "instancesSet")) {
+        for (const item of children(inst, "item")) {
+          const tags = {};
+          let name = childText(item, "instanceId") || "Unnamed";
+          for (const t of children(child(item, "tagSet"), "item")) {
+            const k = childText(t, "key");
+            const v = childText(t, "value");
+            if (k && v) {
+              tags[k] = v;
+              if (k.toLowerCase() === "name") {
+                name = v;
+              }
+            }
           }
+          const launchTime = childText(item, "launchTime");
+          instances.push({
+            instanceId: childText(item, "instanceId") || "",
+            name,
+            state: childText(child(item, "instanceState"), "name") || "unknown",
+            privateIp: childText(item, "privateIpAddress"),
+            publicIp: childText(item, "publicIpAddress"),
+            vpcId: childText(item, "vpcId"),
+            subnetId: childText(item, "subnetId"),
+            platform: childText(item, "platformDetails") || childText(item, "platform") || "Linux/UNIX",
+            instanceType: childText(item, "instanceType"),
+            launchTime: launchTime ? new Date(launchTime) : void 0,
+            tags
+          });
         }
       }
-      instances.push({
-        instanceId: inst.InstanceId || "",
-        name,
-        state: inst.State?.Name || "unknown",
-        privateIp: inst.PrivateIpAddress,
-        publicIp: inst.PublicIpAddress,
-        vpcId: inst.VpcId,
-        subnetId: inst.SubnetId,
-        platform: inst.PlatformDetails || inst.Platform || "Linux/UNIX",
-        instanceType: inst.InstanceType,
-        launchTime: inst.LaunchTime,
-        tags
-      });
     }
   }
   return instances;
 }
 async function listRDSDatabases(options = {}) {
-  const client = new import_client_rds.RDSClient({ region: options.region });
   const databases = [];
   try {
-    const instResponse = await client.send(new import_client_rds.DescribeDBInstancesCommand({}));
-    for (const db of instResponse.DBInstances || []) {
-      if (db.Endpoint?.Address) {
+    const doc = await awsQueryRequest({
+      service: "rds",
+      region: options.region,
+      profile: options.profile,
+      action: "DescribeDBInstances",
+      version: "2014-10-31"
+    });
+    const result = resultNode(doc);
+    for (const db of children(child(result, "DBInstances"), "DBInstance")) {
+      const address = childText(child(db, "Endpoint"), "Address");
+      if (address) {
+        const engine = childText(db, "Engine") || "unknown";
+        const portText = childText(child(db, "Endpoint"), "Port");
         databases.push({
-          dbIdentifier: db.DBInstanceIdentifier || "",
-          engine: db.Engine || "unknown",
-          engineVersion: db.EngineVersion,
-          endpoint: db.Endpoint.Address,
-          port: db.Endpoint.Port || (db.Engine?.includes("mysql") ? 3306 : 5432),
-          status: db.DBInstanceStatus || "unknown",
-          vpcId: db.DBSubnetGroup?.VpcId,
-          masterUsername: db.MasterUsername,
-          dbName: db.DBName
+          dbIdentifier: childText(db, "DBInstanceIdentifier") || "",
+          engine,
+          engineVersion: childText(db, "EngineVersion"),
+          endpoint: address,
+          port: portText ? parseInt(portText, 10) : engine.includes("mysql") ? 3306 : 5432,
+          status: childText(db, "DBInstanceStatus") || "unknown",
+          vpcId: childText(child(db, "DBSubnetGroup"), "VpcId"),
+          masterUsername: childText(db, "MasterUsername"),
+          dbName: childText(db, "DBName")
         });
       }
     }
   } catch (err) {
   }
   try {
-    const clusterResponse = await client.send(new import_client_rds.DescribeDBClustersCommand({}));
-    for (const cluster of clusterResponse.DBClusters || []) {
-      if (cluster.Endpoint) {
+    const doc = await awsQueryRequest({
+      service: "rds",
+      region: options.region,
+      profile: options.profile,
+      action: "DescribeDBClusters",
+      version: "2014-10-31"
+    });
+    const result = resultNode(doc);
+    for (const cluster of children(child(result, "DBClusters"), "DBCluster")) {
+      const endpoint = childText(cluster, "Endpoint");
+      if (endpoint) {
+        const portText = childText(cluster, "Port");
         databases.push({
-          dbIdentifier: `${cluster.DBClusterIdentifier} (Aurora Cluster)`,
-          engine: cluster.Engine || "aurora",
-          engineVersion: cluster.EngineVersion,
-          endpoint: cluster.Endpoint,
-          port: cluster.Port || 5432,
-          status: cluster.Status || "unknown",
-          vpcId: cluster.DBSubnetGroup,
-          masterUsername: cluster.MasterUsername,
-          dbName: cluster.DatabaseName
+          dbIdentifier: `${childText(cluster, "DBClusterIdentifier") || ""} (Aurora Cluster)`,
+          engine: childText(cluster, "Engine") || "aurora",
+          engineVersion: childText(cluster, "EngineVersion"),
+          endpoint,
+          port: portText ? parseInt(portText, 10) : 5432,
+          status: childText(cluster, "Status") || "unknown",
+          vpcId: childText(cluster, "DBSubnetGroup"),
+          masterUsername: childText(cluster, "MasterUsername"),
+          dbName: childText(cluster, "DatabaseName")
         });
       }
     }
@@ -142,14 +662,14 @@ function startSSMShell(instanceId, options = {}) {
     if (options.profile) {
       args.push("--profile", options.profile);
     }
-    const child = (0, import_child_process.spawn)("aws", args, {
+    const child2 = (0, import_child_process.spawn)("aws", args, {
       stdio: "inherit"
     });
-    child.on("exit", (code) => {
+    child2.on("exit", (code) => {
       if (code === 0) resolve();
       else reject(new Error(`SSM session exited with code ${code}`));
     });
-    child.on("error", (err) => {
+    child2.on("error", (err) => {
       reject(new Error(`Failed to start AWS SSM session: ${err.message}. Ensure AWS CLI & Session Manager Plugin are installed.`));
     });
   });
@@ -208,12 +728,12 @@ var TunnelManager = class {
     ];
     if (region) args.push("--region", region);
     if (profile) args.push("--profile", profile);
-    const child = (0, import_child_process.spawn)("aws", args, {
+    const child2 = (0, import_child_process.spawn)("aws", args, {
       stdio: background ? "ignore" : ["inherit", "pipe", "pipe"],
       detached: Boolean(background)
     });
     if (background) {
-      child.unref();
+      child2.unref();
     }
     const sessionId = `tun-${Date.now()}-${localPort}`;
     const session = {
@@ -224,16 +744,16 @@ var TunnelManager = class {
       remotePort,
       localPort,
       bastionInstanceId,
-      pid: child.pid,
+      pid: child2.pid,
       startTime: (/* @__PURE__ */ new Date()).toISOString(),
       status: "running"
     };
-    if (background && child.pid) {
+    if (background && child2.pid) {
       const active = this.loadState();
       active.push(session);
       this.saveState(active);
     }
-    return { session, child };
+    return { session, child: child2 };
   }
   /**
    * Stop a running tunnel by ID or Port.
@@ -332,38 +852,38 @@ function launchDBClient(client, params) {
     if (client === "tableplus") {
       const tableplusUrl = url.replace(/^postgresql:/, "tableplus:").replace(/^mysql:/, "tableplus:");
       const openCmd = process.platform === "darwin" ? "open" : "xdg-open";
-      const child = (0, import_child_process2.spawn)(openCmd, [tableplusUrl], { detached: true, stdio: "ignore" });
-      child.unref();
+      const child2 = (0, import_child_process2.spawn)(openCmd, [tableplusUrl], { detached: true, stdio: "ignore" });
+      child2.unref();
       return resolve();
     }
     if (client === "dbeaver") {
       const openCmd = process.platform === "darwin" ? "open" : "dbeaver";
-      const child = (0, import_child_process2.spawn)(openCmd, ["-con", `url=${url}`], { detached: true, stdio: "ignore" });
-      child.unref();
+      const child2 = (0, import_child_process2.spawn)(openCmd, ["-con", `url=${url}`], { detached: true, stdio: "ignore" });
+      child2.unref();
       return resolve();
     }
     if (client === "psql" || client === "pgcli") {
-      const child = (0, import_child_process2.spawn)(client, ["-h", params.host, "-p", String(params.port), "-U", params.username || "postgres", params.database || "postgres"], {
+      const child2 = (0, import_child_process2.spawn)(client, ["-h", params.host, "-p", String(params.port), "-U", params.username || "postgres", params.database || "postgres"], {
         stdio: "inherit"
       });
-      child.on("exit", () => resolve());
-      child.on("error", reject);
+      child2.on("exit", () => resolve());
+      child2.on("error", reject);
       return;
     }
     if (client === "mysql" || client === "mycli") {
-      const child = (0, import_child_process2.spawn)(client, ["-h", params.host, "-P", String(params.port), "-u", params.username || "root", ...params.database ? [params.database] : []], {
+      const child2 = (0, import_child_process2.spawn)(client, ["-h", params.host, "-P", String(params.port), "-u", params.username || "root", ...params.database ? [params.database] : []], {
         stdio: "inherit"
       });
-      child.on("exit", () => resolve());
-      child.on("error", reject);
+      child2.on("exit", () => resolve());
+      child2.on("error", reject);
       return;
     }
     if (client === "redis-cli") {
-      const child = (0, import_child_process2.spawn)("redis-cli", ["-h", params.host, "-p", String(params.port)], {
+      const child2 = (0, import_child_process2.spawn)("redis-cli", ["-h", params.host, "-p", String(params.port)], {
         stdio: "inherit"
       });
-      child.on("exit", () => resolve());
-      child.on("error", reject);
+      child2.on("exit", () => resolve());
+      child2.on("error", reject);
       return;
     }
     reject(new Error(`Unknown DB client: ${client}`));
@@ -457,7 +977,7 @@ async function interactiveEC2(options) {
     }))
   });
   if (p.isCancel(selection)) return;
-  p.log.info(import_picocolors.default.cyan(`Starting SSM Session to ${selection}...`));
+  p.log.info(colors_default.cyan(`Starting SSM Session to ${selection}...`));
   await startSSMShell(selection, options);
 }
 async function interactiveDB(options) {
@@ -487,8 +1007,8 @@ async function interactiveDB(options) {
     return;
   }
   const localPort = options.port || await findFreePort(db.port);
-  p.log.success(import_picocolors.default.green(`Binding local port: ${localPort} -> remote ${db.endpoint}:${db.port}`));
-  const { session, child } = await TunnelManager.startTunnel({
+  p.log.success(colors_default.green(`Binding local port: ${localPort} -> remote ${db.endpoint}:${db.port}`));
+  const { session, child: child2 } = await TunnelManager.startTunnel({
     bastionInstanceId: bastion,
     remoteHost: db.endpoint,
     remotePort: db.port,
@@ -506,10 +1026,10 @@ async function interactiveDB(options) {
     username: db.masterUsername,
     database: db.dbName
   });
-  console.log("\n" + import_picocolors.default.bold(import_picocolors.default.cyan("\u2728 Connection Ready:")));
-  console.log(`  ${import_picocolors.default.bold("Local Endpoint:")}  127.0.0.1:${localPort}`);
-  console.log(`  ${import_picocolors.default.bold("Connection URI:")}  ${import_picocolors.default.yellow(connectionUrl)}`);
-  console.log(`  ${import_picocolors.default.bold("Target:")}          ${db.dbIdentifier} (${db.engine})
+  console.log("\n" + colors_default.bold(colors_default.cyan("\u2728 Connection Ready:")));
+  console.log(`  ${colors_default.bold("Local Endpoint:")}  127.0.0.1:${localPort}`);
+  console.log(`  ${colors_default.bold("Connection URI:")}  ${colors_default.yellow(connectionUrl)}`);
+  console.log(`  ${colors_default.bold("Target:")}          ${db.dbIdentifier} (${db.engine})
 `);
   if (options.open) {
     p.log.info(`Launching ${options.open}...`);
@@ -522,18 +1042,18 @@ async function interactiveDB(options) {
     });
   }
   if (!options.background) {
-    p.log.message(import_picocolors.default.dim("Tunnel running in foreground. Press Ctrl+C to terminate."));
+    p.log.message(colors_default.dim("Tunnel running in foreground. Press Ctrl+C to terminate."));
     await new Promise((resolve) => {
-      child.on("exit", () => resolve());
+      child2.on("exit", () => resolve());
       process.on("SIGINT", () => {
-        child.kill();
+        child2.kill();
         resolve();
       });
     });
   }
 }
 async function interactiveMainMenu() {
-  p.intro(import_picocolors.default.bgCyan(import_picocolors.default.black(" skyjump \u2014 Zero-Friction AWS EC2 & RDS Tunneling ")));
+  p.intro(colors_default.bgCyan(colors_default.black(" skyjump \u2014 Zero-Friction AWS EC2 & RDS Tunneling ")));
   const action = await p.select({
     message: "What would you like to do?",
     options: [
@@ -565,9 +1085,9 @@ function showTunnels() {
     p.log.info("No active background tunnels running.");
     return;
   }
-  console.log("\n" + import_picocolors.default.bold("Active Background Tunnels:"));
+  console.log("\n" + colors_default.bold("Active Background Tunnels:"));
   for (const t of tunnels) {
-    console.log(`  ${import_picocolors.default.cyan(t.id)} | ${import_picocolors.default.green(`127.0.0.1:${t.localPort}`)} -> ${t.remoteHost}:${t.remotePort} (${t.targetName}) [PID: ${t.pid}]`);
+    console.log(`  ${colors_default.cyan(t.id)} | ${colors_default.green(`127.0.0.1:${t.localPort}`)} -> ${t.remoteHost}:${t.remotePort} (${t.targetName}) [PID: ${t.pid}]`);
   }
   console.log();
 }
@@ -576,23 +1096,30 @@ async function runDoctor(options) {
   s.start("Running AWS environment diagnostics...");
   const checks = await runDiagnostics(options);
   s.stop("Diagnostics completed.");
-  console.log("\n" + import_picocolors.default.bold("Diagnostic Results:"));
+  console.log("\n" + colors_default.bold("Diagnostic Results:"));
   for (const c of checks) {
-    const icon = c.passed ? import_picocolors.default.green("\u2714") : import_picocolors.default.red("\u2716");
-    console.log(`  ${icon} ${import_picocolors.default.bold(c.name)}: ${c.message}`);
+    const icon = c.passed ? colors_default.green("\u2714") : colors_default.red("\u2716");
+    console.log(`  ${icon} ${colors_default.bold(c.name)}: ${c.message}`);
     if (c.details) {
-      console.log(`     ${import_picocolors.default.dim(c.details)}`);
+      console.log(`     ${colors_default.dim(c.details)}`);
     }
   }
   console.log();
 }
+function pkgVersion() {
+  try {
+    return JSON.parse(import_fs2.default.readFileSync(import_path2.default.join(import_path2.default.dirname(import_fs2.default.realpathSync(process.argv[1])), "..", "package.json"), "utf-8")).version;
+  } catch {
+    return "0.0.0";
+  }
+}
 async function main() {
   const program = new import_commander.Command();
-  program.name("skyjump").description("Zero-friction AWS EC2/SSM shell sessions and automatic RDS/Redis port forwarding across private VPCs.").version("1.0.2", "-v, --version", "Output current version").option("-r, --region <region>", "AWS region to target").option("-p, --profile <profile>", "AWS CLI profile");
+  program.name("skyjump").description("Zero-friction AWS EC2/SSM shell sessions and automatic RDS/Redis port forwarding across private VPCs.").version(pkgVersion(), "-v, --version", "Output current version").option("-r, --region <region>", "AWS region to target").option("-p, --profile <profile>", "AWS CLI profile");
   program.command("ec2 [target]").description("Connect to an EC2 instance shell via AWS SSM").action(async (target, cmdOptions) => {
     const globalOpts = program.opts();
     if (target) {
-      p.log.info(import_picocolors.default.cyan(`Starting SSM Session to ${target}...`));
+      p.log.info(colors_default.cyan(`Starting SSM Session to ${target}...`));
       await startSSMShell(target, { region: globalOpts.region, profile: globalOpts.profile });
     } else {
       await interactiveEC2({ region: globalOpts.region, profile: globalOpts.profile });
@@ -617,11 +1144,11 @@ async function main() {
         return;
       }
       const stopped = TunnelManager.stopTunnel(id);
-      if (stopped) p.log.success(import_picocolors.default.green(`Stopped tunnel ${id}`));
+      if (stopped) p.log.success(colors_default.green(`Stopped tunnel ${id}`));
       else p.log.warn(`No running tunnel found matching ${id}`);
     } else if (action === "stop-all") {
       const count = TunnelManager.stopAll();
-      p.log.success(import_picocolors.default.green(`Stopped ${count} tunnel(s).`));
+      p.log.success(colors_default.green(`Stopped ${count} tunnel(s).`));
     }
   });
   program.command("doctor").description("Run connectivity and environment diagnostics").action(async () => {
@@ -635,7 +1162,6 @@ async function main() {
   await program.parseAsync(process.argv);
 }
 main().catch((err) => {
-  console.error(import_picocolors.default.red(`Error: ${err.message || err}`));
+  console.error(colors_default.red(`Error: ${err.message || err}`));
   process.exit(1);
 });
-//# sourceMappingURL=cli.js.map

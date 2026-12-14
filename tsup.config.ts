@@ -6,14 +6,14 @@ export default defineConfig([
     format: ["cjs", "esm"],
     dts: true,
     clean: true,
-    sourcemap: true,
+    sourcemap: false,
     target: "es2022",
   },
   {
     entry: { cli: "src/cli.ts" },
     format: ["cjs", "esm"],
     dts: true,
-    sourcemap: true,
+    sourcemap: false,
     target: "es2022",
     banner: {
       js: "#!/usr/bin/env node",

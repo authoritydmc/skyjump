@@ -1,6 +1,5 @@
-import { EC2Client, DescribeInstancesCommand, DescribeInstancesCommandOutput } from "@aws-sdk/client-ec2";
-import { RDSClient, DescribeDBInstancesCommand, DescribeDBClustersCommand } from "@aws-sdk/client-rds";
-import { ElastiCacheClient, DescribeCacheClustersCommand } from "@aws-sdk/client-elasticache";
+import { awsQueryRequest } from "../utils/aws.js";
+import { child, children, childText, type XmlNode } from "../utils/xml.js";
 import { EC2InstanceInfo, RDSDatabaseInfo, CacheClusterInfo } from "../types.js";
 
 export interface AWSOptions {
@@ -8,43 +7,60 @@ export interface AWSOptions {
   profile?: string;
 }
 
+function resultNode(doc: XmlNode): XmlNode {
+  const root = doc.children[0];
+  return root?.children.find((c) => c.tag.endsWith("Result")) || root || doc;
+}
+
 /**
  * Lists active and stopped EC2 instances in the current AWS region.
  */
 export async function listEC2Instances(options: AWSOptions = {}): Promise<EC2InstanceInfo[]> {
-  const client = new EC2Client({ region: options.region });
-  const command = new DescribeInstancesCommand({});
-  const response: DescribeInstancesCommandOutput = await client.send(command);
+  const doc = await awsQueryRequest({
+    service: "ec2",
+    region: options.region,
+    profile: options.profile,
+    action: "DescribeInstances",
+    version: "2016-11-15",
+  });
+  const result = resultNode(doc);
 
   const instances: EC2InstanceInfo[] = [];
 
-  for (const reservation of response.Reservations || []) {
-    for (const inst of reservation.Instances || []) {
-      const tags: Record<string, string> = {};
-      let name = inst.InstanceId || "Unnamed";
+  for (const reservation of children(result, "reservationSet")) {
+    for (const reservationItem of children(reservation, "item")) {
+      for (const inst of children(reservationItem, "instancesSet")) {
+        for (const item of children(inst, "item")) {
+          const tags: Record<string, string> = {};
+          let name = childText(item, "instanceId") || "Unnamed";
 
-      for (const t of inst.Tags || []) {
-        if (t.Key && t.Value) {
-          tags[t.Key] = t.Value;
-          if (t.Key.toLowerCase() === "name") {
-            name = t.Value;
+          for (const t of children(child(item, "tagSet"), "item")) {
+            const k = childText(t, "key");
+            const v = childText(t, "value");
+            if (k && v) {
+              tags[k] = v;
+              if (k.toLowerCase() === "name") {
+                name = v;
+              }
+            }
           }
+
+          const launchTime = childText(item, "launchTime");
+          instances.push({
+            instanceId: childText(item, "instanceId") || "",
+            name,
+            state: childText(child(item, "instanceState"), "name") || "unknown",
+            privateIp: childText(item, "privateIpAddress"),
+            publicIp: childText(item, "publicIpAddress"),
+            vpcId: childText(item, "vpcId"),
+            subnetId: childText(item, "subnetId"),
+            platform: childText(item, "platformDetails") || childText(item, "platform") || "Linux/UNIX",
+            instanceType: childText(item, "instanceType"),
+            launchTime: launchTime ? new Date(launchTime) : undefined,
+            tags,
+          });
         }
       }
-
-      instances.push({
-        instanceId: inst.InstanceId || "",
-        name,
-        state: inst.State?.Name || "unknown",
-        privateIp: inst.PrivateIpAddress,
-        publicIp: inst.PublicIpAddress,
-        vpcId: inst.VpcId,
-        subnetId: inst.SubnetId,
-        platform: inst.PlatformDetails || inst.Platform || "Linux/UNIX",
-        instanceType: inst.InstanceType,
-        launchTime: inst.LaunchTime,
-        tags,
-      });
     }
   }
 
@@ -55,23 +71,32 @@ export async function listEC2Instances(options: AWSOptions = {}): Promise<EC2Ins
  * Lists RDS Database instances and Aurora clusters.
  */
 export async function listRDSDatabases(options: AWSOptions = {}): Promise<RDSDatabaseInfo[]> {
-  const client = new RDSClient({ region: options.region });
   const databases: RDSDatabaseInfo[] = [];
 
   try {
-    const instResponse = await client.send(new DescribeDBInstancesCommand({}));
-    for (const db of instResponse.DBInstances || []) {
-      if (db.Endpoint?.Address) {
+    const doc = await awsQueryRequest({
+      service: "rds",
+      region: options.region,
+      profile: options.profile,
+      action: "DescribeDBInstances",
+      version: "2014-10-31",
+    });
+    const result = resultNode(doc);
+    for (const db of children(child(result, "DBInstances"), "DBInstance")) {
+      const address = childText(child(db, "Endpoint"), "Address");
+      if (address) {
+        const engine = childText(db, "Engine") || "unknown";
+        const portText = childText(child(db, "Endpoint"), "Port");
         databases.push({
-          dbIdentifier: db.DBInstanceIdentifier || "",
-          engine: db.Engine || "unknown",
-          engineVersion: db.EngineVersion,
-          endpoint: db.Endpoint.Address,
-          port: db.Endpoint.Port || (db.Engine?.includes("mysql") ? 3306 : 5432),
-          status: db.DBInstanceStatus || "unknown",
-          vpcId: db.DBSubnetGroup?.VpcId,
-          masterUsername: db.MasterUsername,
-          dbName: db.DBName,
+          dbIdentifier: childText(db, "DBInstanceIdentifier") || "",
+          engine,
+          engineVersion: childText(db, "EngineVersion"),
+          endpoint: address,
+          port: portText ? parseInt(portText, 10) : (engine.includes("mysql") ? 3306 : 5432),
+          status: childText(db, "DBInstanceStatus") || "unknown",
+          vpcId: childText(child(db, "DBSubnetGroup"), "VpcId"),
+          masterUsername: childText(db, "MasterUsername"),
+          dbName: childText(db, "DBName"),
         });
       }
     }
@@ -80,19 +105,28 @@ export async function listRDSDatabases(options: AWSOptions = {}): Promise<RDSDat
   }
 
   try {
-    const clusterResponse = await client.send(new DescribeDBClustersCommand({}));
-    for (const cluster of clusterResponse.DBClusters || []) {
-      if (cluster.Endpoint) {
+    const doc = await awsQueryRequest({
+      service: "rds",
+      region: options.region,
+      profile: options.profile,
+      action: "DescribeDBClusters",
+      version: "2014-10-31",
+    });
+    const result = resultNode(doc);
+    for (const cluster of children(child(result, "DBClusters"), "DBCluster")) {
+      const endpoint = childText(cluster, "Endpoint");
+      if (endpoint) {
+        const portText = childText(cluster, "Port");
         databases.push({
-          dbIdentifier: `${cluster.DBClusterIdentifier} (Aurora Cluster)`,
-          engine: cluster.Engine || "aurora",
-          engineVersion: cluster.EngineVersion,
-          endpoint: cluster.Endpoint,
-          port: cluster.Port || 5432,
-          status: cluster.Status || "unknown",
-          vpcId: cluster.DBSubnetGroup,
-          masterUsername: cluster.MasterUsername,
-          dbName: cluster.DatabaseName,
+          dbIdentifier: `${childText(cluster, "DBClusterIdentifier") || ""} (Aurora Cluster)`,
+          engine: childText(cluster, "Engine") || "aurora",
+          engineVersion: childText(cluster, "EngineVersion"),
+          endpoint,
+          port: portText ? parseInt(portText, 10) : 5432,
+          status: childText(cluster, "Status") || "unknown",
+          vpcId: childText(cluster, "DBSubnetGroup"),
+          masterUsername: childText(cluster, "MasterUsername"),
+          dbName: childText(cluster, "DatabaseName"),
         });
       }
     }
@@ -105,21 +139,32 @@ export async function listRDSDatabases(options: AWSOptions = {}): Promise<RDSDat
  * Lists ElastiCache Redis & Memcached clusters.
  */
 export async function listCacheClusters(options: AWSOptions = {}): Promise<CacheClusterInfo[]> {
-  const client = new ElastiCacheClient({ region: options.region });
-  const response = await client.send(new DescribeCacheClustersCommand({ ShowCacheNodeInfo: true }));
+  const doc = await awsQueryRequest({
+    service: "elasticache",
+    region: options.region,
+    profile: options.profile,
+    action: "DescribeCacheClusters",
+    version: "2015-02-02",
+    queryParams: { ShowCacheNodeInfo: "true" },
+  });
+  const result = resultNode(doc);
   const clusters: CacheClusterInfo[] = [];
 
-  for (const c of response.CacheClusters || []) {
-    const endpoint = c.ConfigurationEndpoint?.Address || c.CacheNodes?.[0]?.Endpoint?.Address || "";
-    const port = c.ConfigurationEndpoint?.Port || c.CacheNodes?.[0]?.Endpoint?.Port || 6379;
+  for (const c of children(child(result, "CacheClusters"), "CacheCluster")) {
+    const confEndpoint = child(c, "ConfigurationEndpoint");
+    const firstNode = children(child(c, "CacheNodes"), "CacheNode")[0];
+    const nodeEndpoint = child(firstNode, "Endpoint");
+    const endpoint = childText(confEndpoint, "Address") || childText(nodeEndpoint, "Address") || "";
+    const portText = childText(confEndpoint, "Port") || childText(nodeEndpoint, "Port");
+    const port = portText ? parseInt(portText, 10) : 6379;
 
     if (endpoint) {
       clusters.push({
-        clusterId: c.CacheClusterId || "",
-        engine: c.Engine || "redis",
+        clusterId: childText(c, "CacheClusterId") || "",
+        engine: childText(c, "Engine") || "redis",
         endpoint,
         port,
-        status: c.CacheClusterStatus || "unknown",
+        status: childText(c, "CacheClusterStatus") || "unknown",
       });
     }
   }

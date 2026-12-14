@@ -1,6 +1,8 @@
 import { Command } from "commander";
+import fs from "fs";
+import path from "path";
 import * as p from "@clack/prompts";
-import pc from "picocolors";
+import pc from "./utils/colors.js";
 import { listEC2Instances, listRDSDatabases, listCacheClusters, findSSMBastionInstance } from "./services/aws-discovery.js";
 import { startSSMShell, TunnelManager } from "./services/ssm-tunnel.js";
 import { findFreePort } from "./utils/ports.js";
@@ -181,13 +183,22 @@ async function runDoctor(options: { region?: string; profile?: string }): Promis
   console.log();
 }
 
+
+function pkgVersion(): string {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(path.dirname(fs.realpathSync(process.argv[1])), "..", "package.json"), "utf-8")).version;
+  } catch {
+    return "0.0.0";
+  }
+}
+
 async function main() {
   const program = new Command();
 
   program
     .name("skyjump")
     .description("Zero-friction AWS EC2/SSM shell sessions and automatic RDS/Redis port forwarding across private VPCs.")
-    .version("1.0.2", "-v, --version", "Output current version")
+    .version(pkgVersion(), "-v, --version", "Output current version")
     .option("-r, --region <region>", "AWS region to target")
     .option("-p, --profile <profile>", "AWS CLI profile");
 
