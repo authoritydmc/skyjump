@@ -1,6 +1,6 @@
 {
   "name": "skyjump",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Zero-friction AWS EC2/SSM shell sessions, bastion jumps, and automatic RDS/Redis port forwarding across private VPCs.",
   "keywords": [
     "aws",
@@ -65,7 +65,7 @@
   },
   "devDependencies": {
     "@types/node": "^20.14.0",
-    "tsup": "^8.2.4",
+    "tsup": "^9.0.0",
     "tsx": "^4.19.0",
     "typescript": "^5.5.4"
   },

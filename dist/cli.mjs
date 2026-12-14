@@ -348,11 +348,11 @@ function launchDBClient(client, params) {
 }
 
 // src/services/doctor.ts
-import { execSync } from "child_process";
+import { execFileSync } from "child_process";
 async function runDiagnostics(options = {}) {
   const checks = [];
   try {
-    const version = execSync("aws --version", { encoding: "utf-8" }).trim();
+    const version = execFileSync("aws", ["--version"], { encoding: "utf-8" }).trim();
     checks.push({
       name: "AWS CLI Installation",
       passed: true,
@@ -368,7 +368,7 @@ async function runDiagnostics(options = {}) {
     });
   }
   try {
-    const ssmPlugin = execSync("session-manager-plugin", { encoding: "utf-8" }).trim();
+    const ssmPlugin = execFileSync("session-manager-plugin", [], { encoding: "utf-8" }).trim();
     checks.push({
       name: "SSM Session Manager Plugin",
       passed: true,
@@ -393,9 +393,10 @@ async function runDiagnostics(options = {}) {
     }
   }
   try {
-    const profArg = options.profile ? `--profile ${options.profile}` : "";
-    const regArg = options.region ? `--region ${options.region}` : "";
-    const identityRaw = execSync(`aws sts get-caller-identity ${profArg} ${regArg}`, { encoding: "utf-8" });
+    const stsArgs = ["sts", "get-caller-identity"];
+    if (options.profile) stsArgs.push("--profile", options.profile);
+    if (options.region) stsArgs.push("--region", options.region);
+    const identityRaw = execFileSync("aws", stsArgs, { encoding: "utf-8" });
     const identity = JSON.parse(identityRaw);
     checks.push({
       name: "AWS Authentication & IAM",
@@ -564,7 +565,7 @@ async function runDoctor(options) {
 }
 async function main() {
   const program = new Command();
-  program.name("skyjump").description("Zero-friction AWS EC2/SSM shell sessions and automatic RDS/Redis port forwarding across private VPCs.").version("1.0.1", "-v, --version", "Output current version").option("-r, --region <region>", "AWS region to target").option("-p, --profile <profile>", "AWS CLI profile");
+  program.name("skyjump").description("Zero-friction AWS EC2/SSM shell sessions and automatic RDS/Redis port forwarding across private VPCs.").version("1.0.2", "-v, --version", "Output current version").option("-r, --region <region>", "AWS region to target").option("-p, --profile <profile>", "AWS CLI profile");
   program.command("ec2 [target]").description("Connect to an EC2 instance shell via AWS SSM").action(async (target, cmdOptions) => {
     const globalOpts = program.opts();
     if (target) {

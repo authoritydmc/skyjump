@@ -1,4 +1,4 @@
-import { execSync } from "child_process";
+import { execFileSync } from "child_process";
 
 export interface DiagnosticCheck {
   name: string;
@@ -15,7 +15,7 @@ export async function runDiagnostics(options: { region?: string; profile?: strin
 
   // Check 1: AWS CLI Binary
   try {
-    const version = execSync("aws --version", { encoding: "utf-8" }).trim();
+    const version = execFileSync("aws", ["--version"], { encoding: "utf-8" }).trim();
     checks.push({
       name: "AWS CLI Installation",
       passed: true,
@@ -33,7 +33,7 @@ export async function runDiagnostics(options: { region?: string; profile?: strin
 
   // Check 2: Session Manager Plugin
   try {
-    const ssmPlugin = execSync("session-manager-plugin", { encoding: "utf-8" }).trim();
+    const ssmPlugin = execFileSync("session-manager-plugin", [], { encoding: "utf-8" }).trim();
     checks.push({
       name: "SSM Session Manager Plugin",
       passed: true,
@@ -60,9 +60,10 @@ export async function runDiagnostics(options: { region?: string; profile?: strin
 
   // Check 3: AWS Credentials & Caller Identity
   try {
-    const profArg = options.profile ? `--profile ${options.profile}` : "";
-    const regArg = options.region ? `--region ${options.region}` : "";
-    const identityRaw = execSync(`aws sts get-caller-identity ${profArg} ${regArg}`, { encoding: "utf-8" });
+    const stsArgs = ["sts", "get-caller-identity"];
+    if (options.profile) stsArgs.push("--profile", options.profile);
+    if (options.region) stsArgs.push("--region", options.region);
+    const identityRaw = execFileSync("aws", stsArgs, { encoding: "utf-8" });
     const identity = JSON.parse(identityRaw);
 
     checks.push({
